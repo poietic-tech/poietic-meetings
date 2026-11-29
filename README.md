@@ -2,7 +2,7 @@
 
 Group video chat over WebRTC (up to 6 people), at <https://meetings.poietic.tech/>.
 
-Creating a room needs a poietic.tech sign-in (Google or GitHub, via `auth.poietic.tech`). Anyone with the room link can join without an account; they pick a display name when they join. Video, audio and text chat go directly between the browsers; the server only helps them find each other.
+Creating a room needs a poietic.tech sign-in (Google or GitHub, via `auth.poietic.tech`). The provider buttons reuse a live browser session before continuing to OAuth. Anyone with the room link can join without an account; they pick a display name when they join. Video, audio and text chat go directly between the browsers; the server only helps them find each other.
 
 ## How it works
 
