@@ -55,8 +55,8 @@ describe("lobby", () => {
   it("points sign-in and sign-out at auth, returning to this page", async () => {
     await openLobby();
     const back = encodeURIComponent("https://meetings.poietic.tech/");
-    expect(document.querySelector('[data-provider="google"]').href).toBe(`${AUTH}/login/google?redirect=${back}`);
-    expect(document.querySelector('[data-provider="github"]').href).toBe(`${AUTH}/login/github?redirect=${back}`);
+    expect(document.querySelector('[data-provider="google"]').href).toBe(`${AUTH}/login/google?redirect=${back}&reuse_session=1`);
+    expect(document.querySelector('[data-provider="github"]').href).toBe(`${AUTH}/login/github?redirect=${back}&reuse_session=1`);
     expect($("signout").href).toBe(`${AUTH}/logout?redirect=${back}`);
   });
 

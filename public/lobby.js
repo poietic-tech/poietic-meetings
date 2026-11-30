@@ -37,7 +37,7 @@ async function createRoom(retry = true) {
 
 const back = encodeURIComponent(location.href);
 for (const a of document.querySelectorAll("[data-provider]")) {
-  a.href = `${AUTH}/login/${a.dataset.provider}?redirect=${back}`;
+  a.href = `${AUTH}/login/${a.dataset.provider}?redirect=${back}&reuse_session=1`;
 }
 $("signout").href = `${AUTH}/logout?redirect=${back}`;
 
