@@ -1,4 +1,6 @@
-const AUTH = "https://auth.poietic.tech";
+import { fetchWithSession, keepSessionAlive, whoAmI as askAuth } from "/vendor/poietic-auth/browser.js";
+import { AUTH_ORIGIN as AUTH } from "/vendor/poietic-auth/constants.js";
+
 const $ = (id) => document.getElementById(id);
 // Local `wrangler dev` can't see the .poietic.tech cookie; the Worker's
 // DEV_AUTH_BYPASS lets localhost create rooms without it.
@@ -11,24 +13,16 @@ function show(state, name = "") {
   $("who").textContent = name;
 }
 
-// /me also renews a lapsed 10-minute session token, so call it before
-// anything that needs the cookie.
-async function whoAmI() {
-  if (isLocal) return { authenticated: true, user: { shownAs: "Local dev" } };
-  try {
-    const res = await fetch(`${AUTH}/me`, { credentials: "include" });
-    return res.ok ? await res.json() : { authenticated: false };
-  } catch {
-    return { authenticated: false };
-  }
+// /me says who this is, and renews the 10-minute session cookie while the
+// auth.poietic.tech session lasts (@poietic-tech/auth/browser, vendored).
+function whoAmI() {
+  if (isLocal) return Promise.resolve({ authenticated: true, user: { shownAs: "Local dev" } });
+  return askAuth();
 }
 
-async function createRoom(retry = true) {
-  const res = await fetch("/rooms", { method: "POST" });
-  if (res.status === 401 && retry) {
-    const me = await whoAmI();
-    if (me.authenticated) return createRoom(false);
-  }
+async function createRoom() {
+  // A lobby left open can outlive the cookie: a 401 renews it and tries once more.
+  const res = await fetchWithSession("/rooms", { method: "POST" });
   if (res.status === 401) return show("out");
   if (!res.ok) throw new Error(`Couldn't create a room (${res.status})`);
   const { url } = await res.json();
@@ -54,5 +48,9 @@ $("create").onclick = async (e) => {
 };
 
 const me = await whoAmI();
-if (me.authenticated) show("in", me.user?.shownAs ?? "you");
-else show("out");
+if (me.authenticated) {
+  show("in", me.user?.shownAs ?? "you");
+  // Every five minutes, and at once when the tab is shown again or the
+  // network returns, so "New meeting" works after the laptop slept.
+  if (!isLocal) keepSessionAlive();
+} else show("out");
