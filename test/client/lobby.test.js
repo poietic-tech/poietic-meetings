@@ -32,7 +32,7 @@ async function openLobby(me = { authenticated: true, user: { shownAs: "Ada" } })
 describe("lobby", () => {
   it("shows who's signed in, after asking auth with the session cookie", async () => {
     await openLobby();
-    expect(fetch).toHaveBeenCalledWith(`${AUTH}/me`, { credentials: "include" });
+    expect(fetch).toHaveBeenCalledWith(`${AUTH}/me`, expect.objectContaining({ credentials: "include" }));
     expect([shown("loading"), shown("signed-out"), shown("signed-in")]).toEqual([false, false, true]);
     expect($("who").textContent).toBe("Ada");
   });
@@ -79,11 +79,29 @@ describe("lobby", () => {
 
   it("renews a lapsed session and tries once more on 401", async () => {
     await openLobby();
-    fetch.respond(json({}, 401), json({ authenticated: true }), json({ url: ROOM }));
+    fetch.respond(json({}, 401), json({ authenticated: true, user: { shownAs: "Ada" } }), json({ url: ROOM }));
     $("create").click();
     await settle();
     expect(fetch.mock.calls.slice(1).map(([url]) => url)).toEqual(["/rooms", `${AUTH}/me`, "/rooms"]);
     expect(loc.href).toBe(ROOM);
+  });
+
+  it("keeps a signed-in lobby's session alive: it renews when the tab is shown again", async () => {
+    // This lobby's own handler: earlier tests' lobbies listen on the same document.
+    const listen = vi.spyOn(document, "addEventListener");
+    await openLobby();
+    const onShown = listen.mock.calls.find(([type]) => type === "visibilitychange")[1];
+    fetch.respond(json({ authenticated: true, user: { shownAs: "Ada" } }));
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    onShown();
+    await settle();
+    expect(fetch.to("/me")).toHaveLength(2);
+  });
+
+  it("starts no keep-alive when signed out", async () => {
+    const listen = vi.spyOn(document, "addEventListener");
+    await openLobby({ authenticated: false });
+    expect(listen.mock.calls.some(([type]) => type === "visibilitychange")).toBe(false);
   });
 
   it("falls back to signed out when the session can't be renewed", async () => {
@@ -98,7 +116,7 @@ describe("lobby", () => {
   it("doesn't retry forever if the server keeps saying 401", async () => {
     await openLobby();
     // Auth keeps vouching for the session, so only the one-retry limit stops it.
-    const me = () => json({ authenticated: true });
+    const me = () => json({ authenticated: true, user: { shownAs: "Ada" } });
     fetch.respond(json({}, 401), me(), json({}, 401), me(), json({ url: ROOM }));
     $("create").click();
     await settle();

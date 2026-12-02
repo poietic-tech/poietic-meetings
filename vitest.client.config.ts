@@ -10,9 +10,10 @@ export default defineConfig({
   // as static assets and refuse to instrument for coverage.
   publicDir: false,
   resolve: {
-    // The pages import each other by their served paths (/mesh.js). Only
-    // /<name>.js is mapped, so absolute file paths are left alone.
-    alias: [{ find: /^\/([\w-]+\.js)$/, replacement: fileURLToPath(new URL("./public/$1", import.meta.url)) }],
+    // The pages import each other by their served paths (/mesh.js), and the
+    // vendored auth helpers by theirs (/vendor/poietic-auth/browser.js). Only
+    // those are mapped, so absolute file paths are left alone.
+    alias: [{ find: /^\/((?:vendor\/[\w-]+\/)?[\w-]+\.js)$/, replacement: fileURLToPath(new URL("./public/$1", import.meta.url)) }],
   },
   test: {
     include: ["test/client/**/*.test.js"],

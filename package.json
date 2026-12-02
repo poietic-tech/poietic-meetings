@@ -8,6 +8,7 @@
     "deploy": "wrangler deploy",
     "types": "wrangler types --include-runtime=false",
     "check:client": "for f in public/*.js; do node --check \"$f\" || exit 1; done",
+    "vendor:auth": "node scripts/vendor-auth.mjs",
     "coverage": "vitest run --coverage && vitest run --config vitest.client.config.ts --coverage"
   },
   "devDependencies": {
@@ -27,6 +28,6 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@poietic-tech/auth": "^0.5.0"
+    "@poietic-tech/auth": "^0.7.0"
   }
 }
