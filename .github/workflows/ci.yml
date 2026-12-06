@@ -13,9 +13,13 @@ concurrency:
 permissions:
   contents: read
 
+# Jobs run on the organization's self-hosted K3s runners (poietic-dot-tech:
+# deploy/k3s/ci-runner/). This repository is public, so pull requests from
+# forks run on GitHub-hosted runners instead.
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted", "k3s", "docker"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -29,7 +33,7 @@ jobs:
   deploy:
     needs: test
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted", "k3s", "docker"]') }}
     # The Cloudflare token is given only to the wrangler steps below, never to
     # the whole job, and dependency install scripts don't run here at all: they
     # would run where the token lives (and could tamper with wrangler before it
