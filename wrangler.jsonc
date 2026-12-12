@@ -14,7 +14,9 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "html_handling": "drop-trailing-slash"
+    "html_handling": "drop-trailing-slash",
+    // The lobby goes through the Worker, which tells it AUTH_ORIGIN.
+    "run_worker_first": ["/"]
   },
 
   // Public keys come from poietic-auth over a service binding, NOT a fetch
@@ -23,6 +25,10 @@
   // placeholder origin (192.0.2.1), so the fetch fails. The site Worker in
   // poietic-dot-tech hit the same thing; see its wrangler.jsonc.
   "services": [{ "binding": "AUTH", "service": "poietic-auth" }],
+
+  // The auth server whose tokens are accepted and where the lobby signs in.
+  // Its keys still come through the AUTH binding above.
+  "vars": { "AUTH_ORIGIN": "https://auth.poietic.tech" },
 
   "durable_objects": {
     "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
