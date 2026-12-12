@@ -139,4 +139,23 @@ describe("lobby", () => {
     await settle();
     expect(loc.href).toBe(ROOM);
   });
+
+  it("signs in at the auth server the Worker names in the page", async () => {
+    const other = "https://auth.example.test";
+    const meta = document.createElement("meta");
+    meta.name = "poietic-auth-origin";
+    meta.content = other;
+    document.head.append(meta);
+    try {
+      await openLobby({ authenticated: false });
+      expect(fetch).toHaveBeenCalledWith(`${other}/me`, expect.objectContaining({ credentials: "include" }));
+      const back = encodeURIComponent("https://meetings.poietic.tech/");
+      expect(document.querySelector('[data-provider="github"]').href).toBe(
+        `${other}/login/github?redirect=${back}&reuse_session=1`,
+      );
+      expect($("signout").href).toBe(`${other}/logout?redirect=${back}`);
+    } finally {
+      meta.remove();
+    }
+  });
 });

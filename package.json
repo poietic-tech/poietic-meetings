@@ -28,6 +28,6 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@poietic-tech/auth": "^0.7.0"
+    "@poietic-tech/auth": "^0.8.0"
   }
 }

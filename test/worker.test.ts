@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { exports, env } from "cloudflare:workers";
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { forbidOutboundFetch, mintToken } from "./helpers";
+import worker, { type Env } from "../src/worker";
+import { authServer } from "../src/auth";
 import { GRACE_MS, JOIN_DEADLINE_MS, MAX_PEERS, MAX_SOCKETS, STALE_MS, cleanName, type Room } from "../src/room";
 
 const ORIGIN = "https://meetings.poietic.tech";
@@ -147,6 +149,14 @@ describe("static pages", () => {
     const res = await call("/");
     expect(res.status).toBe(200);
     expect(await res.text()).toContain("<title>Meetings</title>");
+  });
+
+  it("tells the lobby which auth server to sign in at, and never revalidates it", async () => {
+    const res = await call("/", { headers: { "if-none-match": "*" } });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('<meta name="poietic-auth-origin" content="https://auth.poietic.tech" />');
+    expect(res.headers.get("etag")).toBeNull();
+    expect(res.headers.get("cache-control")).toBe("no-cache");
   });
 
   it("serves everything the pages load or link to", async () => {
@@ -575,5 +585,41 @@ describe("client reports", () => {
     expect((await post({ event: "anything" })).status).toBe(400);
     expect((await post("{not json")).status).toBe(400);
     expect((await post({ event: "ws-close", pad: "x".repeat(5000) })).status).toBe(413);
+  });
+});
+
+describe("AUTH_ORIGIN", () => {
+  const OTHER = "https://auth.example.test";
+  const withAuth = { ...(env as unknown as Env), AUTH_ORIGIN: OTHER };
+  const fetchAs = (path: string, init?: RequestInit) =>
+    worker.fetch(new Request(`${ORIGIN}${path}`, init), withAuth);
+
+  it("defaults to auth.poietic.tech and reads a canonical origin", () => {
+    expect(authServer({})).toMatchObject({ origin: "https://auth.poietic.tech" });
+    expect(authServer({ AUTH_ORIGIN: "HTTPS://Auth.Example.Test:443" })).toEqual({
+      origin: OTHER,
+      issuer: OTHER,
+      jwksUrl: `${OTHER}/.well-known/jwks.json`,
+    });
+  });
+
+  it("refuses a value that isn't an https origin, naming the setting", () => {
+    for (const bad of ["auth.example.test", "http://auth.example.test", `${OTHER}/sub`]) {
+      expect(() => authServer({ AUTH_ORIGIN: bad })).toThrow(/^meetings: AUTH_ORIGIN: /);
+    }
+  });
+
+  it("accepts only its own server's tokens", async () => {
+    const create = async (cookie: string) =>
+      (await fetchAs("/rooms", { method: "POST", headers: { origin: ORIGIN, cookie } })).status;
+    expect(await create(await sessionCookie({ iss: OTHER }))).toBe(201);
+    expect(await create(await sessionCookie())).toBe(401);
+    // And the production Worker refuses the other server's token.
+    expect((await createRoom(await sessionCookie({ iss: OTHER }))).status).toBe(401);
+  });
+
+  it("names its server in the lobby", async () => {
+    const html = await (await fetchAs("/")).text();
+    expect(html).toContain(`<meta name="poietic-auth-origin" content="${OTHER}" />`);
   });
 });

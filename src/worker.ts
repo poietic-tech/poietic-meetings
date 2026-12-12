@@ -5,9 +5,10 @@
 //   GET  /ws?room=           WebSocket to the room's Durable Object (ICE/TURN
 //                            servers arrive in its welcome, so only members get them)
 //   POST /report             client diagnostics (dropped sockets, failed peers) → Workers Logs
+//   GET  /                   the lobby, told which auth server to sign in at
 //   everything else          static assets from public/ (the lobby is / itself)
 
-import { authenticate } from "./auth";
+import { authServer, authenticate } from "./auth";
 import type { Room } from "./room";
 
 export { Room } from "./room";
@@ -20,6 +21,8 @@ export interface Env {
   CF_TURN_KEY_ID?: string;
   CF_TURN_KEY_API_TOKEN?: string;
   DEV_AUTH_BYPASS?: string;
+  /** The auth server whose tokens are accepted and where the lobby signs in. */
+  AUTH_ORIGIN?: string;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -115,6 +118,30 @@ async function roomPage(request: Request, env: Env, id: string): Promise<Respons
   return new Response(res.body, { status: 404, headers: res.headers });
 }
 
+// The lobby, with <meta name="poietic-auth-origin"> naming the auth server, so
+// the page signs in where the Worker checks tokens. wrangler.jsonc routes / to
+// the Worker first. The page carries a setting, so it's never revalidated
+// against the asset's ETag: a cached copy would keep naming an old server.
+async function lobby(request: Request, env: Env): Promise<Response> {
+  const { origin } = authServer(env);
+  const headers = new Headers(request.headers);
+  headers.delete("if-none-match");
+  headers.delete("if-modified-since");
+  const res = await env.ASSETS.fetch(new Request(request.url, { method: request.method, headers }));
+  if (!res.ok || !(res.headers.get("content-type") ?? "").startsWith("text/html")) return res;
+  const page = new HTMLRewriter()
+    .on("head", {
+      element(head) {
+        head.prepend(`<meta name="poietic-auth-origin" content="${origin}" />`, { html: true });
+      },
+    })
+    .transform(res);
+  const out = new Response(page.body, page);
+  for (const h of ["etag", "last-modified", "content-length"]) out.headers.delete(h);
+  out.headers.set("cache-control", "no-cache");
+  return out;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -135,6 +162,10 @@ export default {
 
     const match = url.pathname.match(ROOM_PATH);
     if (match) return roomPage(request, env, match[1]!);
+
+    if (url.pathname === "/" && (request.method === "GET" || request.method === "HEAD")) {
+      return lobby(request, env);
+    }
 
     return env.ASSETS.fetch(request);
   },
