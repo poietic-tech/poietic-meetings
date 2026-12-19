@@ -2,6 +2,67 @@
 // with a heartbeat and reconnected automatically when it drops. Video keeps
 // flowing peer to peer meanwhile; only new signaling waits.
 
+/** Who we are in a room, from its welcome; used to resume after a drop. */
+export interface Identity {
+  id: string;
+  token: string;
+}
+
+/** What the room sends us (src/room.ts), except pong. */
+export type ServerMessage =
+  | (Identity & { type: "welcome"; resumed: boolean; peers: { id: string; name: string }[]; iceServers?: RTCIceServer[] })
+  | { type: "peer-joined"; id: string; name: string }
+  | { type: "peer-resumed"; id: string }
+  | { type: "peer-left"; id: string }
+  // Relayed from another browser. `nid` names the offer an answer is for.
+  | { type: "offer" | "answer"; from: string; sdp: RTCSessionDescriptionInit; nid?: string }
+  | { type: "candidate"; from: string; candidate: RTCIceCandidateInit }
+  | { type: "full" }
+  | { type: "not-found" };
+
+/** What we send another browser through the room. */
+export type PeerSignal =
+  | { type: "offer" | "answer"; to: string; sdp: RTCSessionDescription | null; nid?: string }
+  | { type: "candidate"; to: string; candidate: RTCIceCandidate };
+
+/** What we send the room. Leaving goes through close(). */
+export type ClientMessage = PeerSignal | { type: "join"; name: string; resume?: Identity };
+
+export interface Drop {
+  code: number;
+  wasClean: boolean;
+  online: boolean;
+  visible: boolean;
+}
+
+export interface Outage {
+  downMs: number;
+  attempts: number;
+}
+
+export interface SignalingHandlers {
+  /** Connected (again): send `join` now. */
+  onOpen(): void;
+  /** Any server message except pong. */
+  onMessage(msg: ServerMessage): void;
+  /** Connection lost; reconnecting. */
+  onDrop(drop: Drop): void;
+  /** Stopped trying. */
+  onGiveUp(outage: Outage): void;
+}
+
+export interface Signaling {
+  send(msg: ClientMessage): void;
+  /** Call once the server has welcomed us back; returns how the outage went. */
+  recovered(): Outage | null;
+  /**
+   * Deliberate leave: tell the room so it skips the grace period. `resume`
+   * (from welcome) lets us say goodbye even if our connection is down right
+   * now. Resolves once the goodbye is out (or given up on).
+   */
+  close(resume?: Identity): Promise<void>;
+}
+
 const PING = '{"type":"ping"}';
 const PONG = '{"type":"pong"}'; // answered by the runtime, not the room code
 const PING_EVERY_MS = 20_000;
@@ -13,19 +74,10 @@ const MAX_ATTEMPTS = 12; // about two minutes of retrying
 const CONNECT_TIMEOUT_MS = 10_000; // browsers can sit in CONNECTING for minutes
 const FAREWELL_TIMEOUT_MS = 2000;
 
-/**
- * @param roomId
- * @param handlers
- *   onOpen()              connected (again): send `join` now
- *   onMessage(msg)        any server message except pong
- *   onDrop({code, wasClean, online, visible})   connection lost; reconnecting
- *   onGiveUp({downMs, attempts})                stopped trying
- * Returns {send(msg), recovered(), close(resume?)}.
- */
-export function openSignaling(roomId, { onOpen, onMessage, onDrop, onGiveUp }) {
+export function openSignaling(roomId: string, { onOpen, onMessage, onDrop, onGiveUp }: SignalingHandlers): Signaling {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const url = `${proto}://${location.host}/ws?room=${roomId}`;
-  let ws;
+  let ws: WebSocket | undefined;
   let lastPong = 0;
   let attempts = 0;
   let droppedAt = 0;
@@ -33,7 +85,7 @@ export function openSignaling(roomId, { onOpen, onMessage, onDrop, onGiveUp }) {
   let connectTimer = 0;
   let stopped = false;
 
-  function connect() {
+  function connect(): void {
     clearTimeout(retryTimer);
     clearTimeout(connectTimer);
     if (stopped) return;
@@ -55,7 +107,7 @@ export function openSignaling(roomId, { onOpen, onMessage, onDrop, onGiveUp }) {
         lastPong = Date.now();
         return;
       }
-      let msg;
+      let msg: ServerMessage;
       try {
         msg = JSON.parse(e.data);
       } catch {
@@ -72,7 +124,7 @@ export function openSignaling(roomId, { onOpen, onMessage, onDrop, onGiveUp }) {
     };
   }
 
-  function handleDrop(code, wasClean) {
+  function handleDrop(code: number, wasClean: boolean): void {
     if (!droppedAt) {
       droppedAt = Date.now();
       onDrop({ code, wasClean, online: navigator.onLine, visible: document.visibilityState === "visible" });
@@ -81,7 +133,7 @@ export function openSignaling(roomId, { onOpen, onMessage, onDrop, onGiveUp }) {
   }
 
   /** Give up on the current socket without waiting for a close handshake it may never finish. */
-  function abandon(reason) {
+  function abandon(reason: string): void {
     const dead = ws;
     ws = undefined; // its events are now ignored
     try {
@@ -90,19 +142,19 @@ export function openSignaling(roomId, { onOpen, onMessage, onDrop, onGiveUp }) {
     handleDrop(4000, false);
   }
 
-  function scheduleRetry() {
+  function scheduleRetry(): void {
     if (attempts >= MAX_ATTEMPTS) {
       stopped = true;
       onGiveUp({ downMs: Date.now() - droppedAt, attempts });
       return;
     }
-    const base = BACKOFF_MS[Math.min(attempts, BACKOFF_MS.length - 1)];
+    const base = BACKOFF_MS[Math.min(attempts, BACKOFF_MS.length - 1)]!;
     attempts++;
     retryTimer = setTimeout(connect, base + Math.random() * base * 0.3);
   }
 
   /** Reconnect right away (e.g. the network came back) instead of waiting out the backoff. */
-  function nudge() {
+  function nudge(): void {
     if (stopped || !droppedAt || ws?.readyState === WebSocket.OPEN) return;
     // A connect stuck since before the network changed won't recover; start a fresh one.
     if (ws) {
@@ -130,19 +182,15 @@ export function openSignaling(roomId, { onOpen, onMessage, onDrop, onGiveUp }) {
   connect();
 
   return {
-    send: (msg) => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(msg)),
-    /** Call once the server has welcomed us back; returns how the outage went. */
+    send(msg) {
+      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+    },
     recovered() {
       const outage = droppedAt ? { downMs: Date.now() - droppedAt, attempts } : null;
       droppedAt = 0;
       attempts = 0;
       return outage;
     },
-    /**
-     * Deliberate leave: tell the room so it skips the grace period. `resume`
-     * ({id, token} from welcome) lets us say goodbye even if our connection
-     * is down right now. Resolves once the goodbye is out (or given up on).
-     */
     close(resume) {
       stopped = true;
       clearInterval(heartbeat);

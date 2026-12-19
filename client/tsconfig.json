@@ -1,0 +1,19 @@
+{
+  // The browser code. `npm run build:client` compiles each file to the same
+  // name in public/, where the pages load it: no bundler.
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "es2022",
+    "moduleResolution": "bundler",
+    "lib": ["es2022", "dom", "dom.iterable"],
+    "types": [],
+    // The lobby imports the vendored auth helpers by the path they are served
+    // at; their types come from the package they were copied from.
+    "paths": { "/vendor/poietic-auth/*": ["../node_modules/@poietic-tech/auth/dist/*"] },
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "rootDir": ".",
+    "outDir": "../public"
+  },
+  "include": ["*.ts"]
+}

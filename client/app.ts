@@ -1,44 +1,48 @@
-import { openSignaling } from "/signaling.js";
-import { MeshCall } from "/mesh.js";
+import { openSignaling, type Drop, type Identity, type Signaling } from "./signaling.js";
+import { MeshCall, type MediaState, type MeshEvents } from "./mesh.js";
 
 const MAX_PEOPLE = 6; // matches MAX_PEERS in src/room.ts
 const NAME_KEY = "meetings-name";
 const MAX_MESSAGES = 200; // older chat lines are dropped, so a flood can't grow the page forever
 
-const $ = (id) => document.getElementById(id);
+/** An element the page's HTML always has. */
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const grid = $("grid");
 const statusEl = $("status");
 const messages = $("messages");
-const chatForm = $("chat-form");
-const chatInput = $("chat-input");
-const chatButton = chatForm.querySelector("button");
+const chatForm = $<HTMLFormElement>("chat-form");
+const chatInput = $<HTMLInputElement>("chat-input");
+const chatButton = chatForm.querySelector("button")!;
+const micButton = $<HTMLButtonElement>("mic");
+const camButton = $<HTMLButtonElement>("cam");
+const shareButton = $<HTMLButtonElement>("share");
 
-const roomId = location.pathname.split("/").pop();
+const roomId = location.pathname.split("/").pop() ?? "";
 if (!/^[0-9a-f-]{36}$/.test(roomId)) location.replace("/");
 // Add ?relay=1 to force all media through TURN (for testing TURN setup).
 const forceRelay = new URLSearchParams(location.search).has("relay");
 
-const names = new Map(); // peer id -> name
-const tiles = new Map(); // peer id ("self" for us) -> tile element
-let signaling;
-let call;
-let localStream;
-let screen = null; // the shared screen's stream, while sharing
+const names = new Map<string, string>(); // peer id -> name
+const tiles = new Map<string, HTMLElement>(); // peer id ("self" for us) -> tile element
+let signaling: Signaling | undefined;
+let call: MeshCall | undefined;
+let localStream: MediaStream | undefined;
+let screen: MediaStream | null = null; // the shared screen's stream, while sharing
 let ended = false;
-let me = null; // { id, token } from the server's welcome; used to resume after a drop
+let me: Identity | null = null; // { id, token } from the server's welcome; used to resume after a drop
 let joinedAt = 0;
 let reconnecting = false;
-let lastDrop = null; // details of the latest drop, resent on reconnect in case the first report was lost
+let lastDrop: (Drop & { inCallMs: number }) | null = null; // details of the latest drop, resent on reconnect in case the first report was lost
 
 /** Tell the server something went wrong, for Workers Logs. Best effort. */
-function report(event, fields = {}) {
+function report(event: string, fields: object = {}): void {
   const body = JSON.stringify({ event, room: roomId, peer: me?.id, peers: names.size, ...fields });
   fetch("/report", { method: "POST", body, keepalive: true }).catch(() => {});
 }
 
-const setStatus = (text) => (statusEl.textContent = text);
+const setStatus = (text: string) => (statusEl.textContent = text);
 
-function addMessage(text, { from, cls } = {}) {
+function addMessage(text: string, { from, cls }: { from?: string; cls?: string } = {}): void {
   const li = document.createElement("li");
   if (cls) li.className = cls;
   if (from) {
@@ -48,23 +52,27 @@ function addMessage(text, { from, cls } = {}) {
   }
   li.append(text);
   messages.append(li);
-  while (messages.childElementCount > MAX_MESSAGES) messages.firstElementChild.remove();
+  while (messages.childElementCount > MAX_MESSAGES) messages.firstElementChild?.remove();
   messages.scrollTop = messages.scrollHeight;
 }
 
 // --- Video tiles ---
-function initials(name) {
+function initials(name: string): string {
   return name.split(/\s+/).map((w) => w[0] ?? "").join("").slice(0, 2).toUpperCase() || "?";
 }
 
-function addTile(id, name) {
-  const tile = $("tile-template").content.firstElementChild.cloneNode(true);
+/** One of the elements #tile-template gives every tile. */
+const part = (tile: HTMLElement, selector: string) => tile.querySelector<HTMLElement>(selector)!;
+const videoOf = (tile: HTMLElement) => tile.querySelector("video")!;
+
+function addTile(id: string, name: string): HTMLElement {
+  const tile = $<HTMLTemplateElement>("tile-template").content.firstElementChild!.cloneNode(true) as HTMLElement;
   tile.dataset.id = id;
-  tile.querySelector(".name").textContent = id === "self" ? `${name} (you)` : name;
-  tile.querySelector(".avatar").textContent = initials(name);
+  part(tile, ".name").textContent = id === "self" ? `${name} (you)` : name;
+  part(tile, ".avatar").textContent = initials(name);
   if (id === "self") {
     tile.classList.add("self");
-    tile.querySelector("video").muted = true;
+    videoOf(tile).muted = true;
   }
   tiles.set(id, tile);
   grid.append(tile);
@@ -72,30 +80,30 @@ function addTile(id, name) {
   return tile;
 }
 
-function removeTile(id) {
+function removeTile(id: string): void {
   tiles.get(id)?.remove();
   tiles.delete(id);
   updateLayout();
 }
 
-function setTileState(id, state) {
-  const label = { connecting: "Connecting…", failed: "Couldn't connect", connected: "" }[state] ?? "";
+function setTileState(id: string, state: MeshEvents["state"]["state"]): void {
+  const label = { connecting: "Connecting…", failed: "Couldn't connect", connected: "" }[state];
   const tile = tiles.get(id);
   if (!tile) return;
-  tile.querySelector(".state").textContent = label;
+  part(tile, ".state").textContent = label;
   tile.classList.toggle("failed", state === "failed");
 }
 
-function setTileMedia(id, { mic, cam, screen = false }) {
+function setTileMedia(id: string, { mic, cam, screen }: MediaState): void {
   const tile = tiles.get(id);
   if (!tile) return;
-  tile.querySelector(".muted").hidden = mic;
+  part(tile, ".muted").hidden = mic;
   tile.classList.toggle("cam-off", !cam);
   tile.classList.toggle("screen", screen); // shown whole, not cropped or mirrored
 }
 
 /** What we're sending, for our tile and for everyone else's. A shared screen counts as video. */
-function sendMediaState() {
+function sendMediaState(): void {
   const media = {
     mic: localStream?.getAudioTracks()[0]?.enabled ?? false,
     cam: screen ? true : (localStream?.getVideoTracks()[0]?.enabled ?? false),
@@ -105,19 +113,19 @@ function sendMediaState() {
   call?.setMediaState(media);
 }
 
-function updateLayout() {
+function updateLayout(): void {
   grid.dataset.count = String(tiles.size);
   const others = tiles.size - (tiles.has("self") ? 1 : 0);
   $("count").textContent = `${tiles.size} of ${MAX_PEOPLE}`;
   if (!ended && !reconnecting && call) setStatus(others === 0 ? "Waiting for others… Share the link!" : "");
 }
 
-function setChatEnabled(open) {
+function setChatEnabled(open: number): void {
   chatInput.disabled = chatButton.disabled = open === 0;
   chatInput.placeholder = open === 0 ? "Waiting for others…" : "Say something…";
 }
 
-function end(text) {
+function end(text: string): void {
   ended = true;
   setStatus(text);
   // We're out of the room: stop the camera and mic, and drop any calls.
@@ -125,7 +133,7 @@ function end(text) {
   stopTracks();
 }
 
-function stopTracks() {
+function stopTracks(): void {
   localStream?.getTracks().forEach((t) => t.stop());
   screen?.getTracks().forEach((t) => {
     t.onended = null;
@@ -134,7 +142,7 @@ function stopTracks() {
 }
 
 // --- Join flow ---
-function defaultName() {
+function defaultName(): string {
   try {
     const saved = localStorage.getItem(NAME_KEY);
     if (saved) return saved;
@@ -142,9 +150,9 @@ function defaultName() {
   return `Guest ${Math.floor(1000 + Math.random() * 9000)}`;
 }
 
-function askName() {
-  const dialog = $("join-dialog");
-  const input = $("name-input");
+function askName(): Promise<string> {
+  const dialog = $<HTMLDialogElement>("join-dialog");
+  const input = $<HTMLInputElement>("name-input");
   const again = $("join-again");
   input.value = defaultName();
   return new Promise((resolve) => {
@@ -177,63 +185,67 @@ function askName() {
 }
 
 /** Camera and mic if we can; otherwise whichever works; otherwise just watch and chat. */
-async function getMedia() {
+async function getMedia(): Promise<MediaStream> {
   const video = { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 24 } };
   for (const constraints of [{ video, audio: true }, { audio: true }, { video }]) {
     try {
       return await navigator.mediaDevices.getUserMedia(constraints);
     } catch (err) {
-      console.warn("getUserMedia", Object.keys(constraints).join("+"), err.name);
+      console.warn("getUserMedia", Object.keys(constraints).join("+"), (err as Error).name);
     }
   }
   return new MediaStream();
 }
 
-function wireCall() {
-  call.addEventListener("peer-joined", ({ detail: { id, name } }) => {
+function wireCall(mesh: MeshCall): void {
+  const on = <K extends keyof MeshEvents>(type: K, listener: (detail: MeshEvents[K]) => void) =>
+    mesh.addEventListener(type, (e) => listener((e as CustomEvent<MeshEvents[K]>).detail));
+
+  on("peer-joined", ({ id, name }) => {
     names.set(id, name);
     addTile(id, name);
     addMessage(`${name} joined`, { cls: "sys" });
   });
-  call.addEventListener("peer-left", ({ detail: { id } }) => {
+  on("peer-left", ({ id }) => {
     if (names.has(id) && !ended) addMessage(`${names.get(id)} left`, { cls: "sys" });
     names.delete(id);
     removeTile(id);
   });
-  call.addEventListener("stream", ({ detail: { id, stream } }) => {
+  on("stream", ({ id, stream }) => {
     const video = tiles.get(id)?.querySelector("video");
     if (video && video.srcObject !== stream) video.srcObject = stream;
   });
-  call.addEventListener("state", ({ detail: { id, state, diag } }) => {
-    setTileState(id, state);
-    if (state === "failed") report("peer-failed", { remote: id, ...diag });
+  on("state", (change) => {
+    setTileState(change.id, change.state);
+    if (change.state === "failed") report("peer-failed", { remote: change.id, ...change.diag });
   });
-  call.addEventListener("media", ({ detail: { id, ...media } }) => setTileMedia(id, media));
-  call.addEventListener("chat", ({ detail: { id, text } }) => addMessage(text, { from: names.get(id) ?? "?" }));
-  call.addEventListener("channels", ({ detail: { open } }) => setChatEnabled(open));
+  on("media", ({ id, ...media }) => setTileMedia(id, media));
+  on("chat", ({ id, text }) => addMessage(text, { from: names.get(id) ?? "?" }));
+  on("channels", ({ open }) => setChatEnabled(open));
 }
 
-async function start() {
+async function start(): Promise<void> {
   const name = await askName();
   setStatus("Starting camera…");
   localStream = await getMedia();
-  if (!localStream.getVideoTracks().length) Object.assign($("cam"), { disabled: true, textContent: "No camera" });
-  if (!localStream.getAudioTracks().length) Object.assign($("mic"), { disabled: true, textContent: "No mic" });
+  if (!localStream.getVideoTracks().length) Object.assign(camButton, { disabled: true, textContent: "No camera" });
+  if (!localStream.getAudioTracks().length) Object.assign(micButton, { disabled: true, textContent: "No mic" });
 
-  addTile("self", name).querySelector("video").srcObject = localStream;
+  videoOf(addTile("self", name)).srcObject = localStream;
 
   // ICE servers (including TURN) arrive with the room's welcome.
-  call = new MeshCall({ forceRelay, sendSignal: (msg) => signaling.send(msg) });
-  call.start(localStream);
+  const mesh = new MeshCall({ forceRelay, sendSignal: (msg) => signaling?.send(msg) });
+  call = mesh;
+  mesh.start(localStream);
   sendMediaState();
-  wireCall();
+  wireCall(mesh);
   // Phone browsers can't share a screen.
-  $("share").hidden = !navigator.mediaDevices?.getDisplayMedia;
+  shareButton.hidden = !navigator.mediaDevices?.getDisplayMedia;
 
   signaling = openSignaling(roomId, {
     onOpen: () => {
       if (!reconnecting) setStatus("Joining…");
-      signaling.send({ type: "join", name, resume: me ?? undefined });
+      signaling?.send({ type: "join", name, resume: me ?? undefined });
     },
     onMessage: (msg) => {
       if (msg.type === "full") {
@@ -244,13 +256,13 @@ async function start() {
       if (msg.type === "welcome") {
         me = { id: msg.id, token: msg.token };
         joinedAt ||= Date.now();
-        const outage = signaling.recovered();
+        const outage = signaling?.recovered();
         if (outage) report("reconnected", { ...lastDrop, ...outage, resumed: msg.resumed });
         lastDrop = null;
         reconnecting = false;
         updateLayout();
       }
-      call.handleSignal(msg);
+      mesh.handleSignal(msg);
     },
     onDrop: ({ code, wasClean, online, visible }) => {
       reconnecting = true;
@@ -266,7 +278,7 @@ async function start() {
 }
 
 // --- Controls ---
-function toggle(button, kind, onLabel, offLabel) {
+function toggle(button: HTMLButtonElement, kind: "audio" | "video", onLabel: string, offLabel: string): void {
   const tracks = localStream?.getTracks().filter((t) => t.kind === kind) ?? [];
   const enabled = !tracks[0]?.enabled;
   tracks.forEach((t) => (t.enabled = enabled));
@@ -276,58 +288,64 @@ function toggle(button, kind, onLabel, offLabel) {
 }
 
 // Sharing swaps the screen in for the camera on every connection.
-async function startSharing() {
-  const button = $("share");
-  button.disabled = true;
-  let display;
+async function startSharing(): Promise<void> {
+  shareButton.disabled = true;
+  let display: MediaStream;
   try {
     display = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 15 } }, audio: false });
   } catch (err) {
-    if (err.name !== "NotAllowedError") console.warn("getDisplayMedia", err.name); // NotAllowedError: they cancelled
+    const { name } = err as Error;
+    if (name !== "NotAllowedError") console.warn("getDisplayMedia", name); // NotAllowedError: they cancelled
     return;
   } finally {
-    button.disabled = false;
+    shareButton.disabled = false;
   }
   const track = display.getVideoTracks()[0];
   if (ended || !track) return display.getTracks().forEach((t) => t.stop());
   screen = display;
   track.contentHint = "detail"; // sharp text over smooth motion
   track.onended = stopSharing; // the browser's own "Stop sharing"
-  call.setVideoTrack(track);
-  tiles.get("self").querySelector("video").srcObject = display;
-  button.textContent = "Stop sharing";
-  button.classList.add("primary");
-  $("cam").disabled = true;
+  call?.setVideoTrack(track);
+  showOwnVideo(display);
+  shareButton.textContent = "Stop sharing";
+  shareButton.classList.add("primary");
+  camButton.disabled = true;
   sendMediaState();
 }
 
-function stopSharing() {
+function stopSharing(): void {
   if (!screen) return;
   screen.getTracks().forEach((t) => {
     t.onended = null;
     t.stop();
   });
   screen = null;
-  const camera = localStream.getVideoTracks()[0] ?? null;
-  call.setVideoTrack(camera);
-  tiles.get("self").querySelector("video").srcObject = localStream;
-  $("share").textContent = "Share screen";
-  $("share").classList.remove("primary");
-  $("cam").disabled = !camera;
+  const camera = localStream?.getVideoTracks()[0] ?? null;
+  call?.setVideoTrack(camera);
+  showOwnVideo(localStream);
+  shareButton.textContent = "Share screen";
+  shareButton.classList.remove("primary");
+  camButton.disabled = !camera;
   sendMediaState();
 }
-$("mic").onclick = (e) => toggle(e.currentTarget, "audio", "Mic on", "Mic off");
-$("cam").onclick = (e) => toggle(e.currentTarget, "video", "Cam on", "Cam off");
-$("share").onclick = () => (screen ? stopSharing() : startSharing());
-$("copy").onclick = async (e) => {
-  const button = e.currentTarget; // gone once we await
+
+function showOwnVideo(stream: MediaStream | undefined): void {
+  const tile = tiles.get("self");
+  if (tile) videoOf(tile).srcObject = stream ?? null;
+}
+
+micButton.onclick = () => toggle(micButton, "audio", "Mic on", "Mic off");
+camButton.onclick = () => toggle(camButton, "video", "Cam on", "Cam off");
+shareButton.onclick = () => (screen ? stopSharing() : startSharing());
+const copyButton = $<HTMLButtonElement>("copy");
+copyButton.onclick = async () => {
   try {
     await navigator.clipboard.writeText(location.origin + location.pathname);
-    button.textContent = "Copied!";
+    copyButton.textContent = "Copied!";
   } catch {
-    button.textContent = "Couldn't copy";
+    copyButton.textContent = "Couldn't copy";
   }
-  setTimeout(() => (button.textContent = "Copy link"), 1500);
+  setTimeout(() => (copyButton.textContent = "Copy link"), 1500);
 };
 $("leave").onclick = async () => {
   ended = true;

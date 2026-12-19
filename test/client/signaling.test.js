@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeWebSocket } from "./fakes.js";
-import { openSignaling } from "../../public/signaling.js";
+import { openSignaling } from "../../client/signaling.ts";
 
 let windowListeners;
 let documentListeners;

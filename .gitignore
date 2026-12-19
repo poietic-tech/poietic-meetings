@@ -5,3 +5,5 @@ node_modules/
 test-results/
 coverage/
 !.dev.vars.example
+# Compiled from client/ (npm run build:client). public/vendor/ is committed.
+/public/*.js

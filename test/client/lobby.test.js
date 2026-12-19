@@ -26,7 +26,7 @@ const shown = (id) => !$(id).hidden;
 /** Load the lobby; resolves once it has checked sign-in. */
 async function openLobby(me = { authenticated: true, user: { shownAs: "Ada" } }) {
   if (me) fetch.respond(me instanceof Response || me instanceof Error ? me : json(me));
-  await import("../../public/lobby.js");
+  await import("../../client/lobby.ts");
 }
 
 describe("lobby", () => {

@@ -26,6 +26,57 @@
 // camera, so sharing a screen is a replaceTrack on that slot: no new offer,
 // which matters because any offer here starts a fresh connection.
 
+import type { PeerSignal, ServerMessage } from "./signaling.js";
+
+export interface MediaState {
+  mic: boolean;
+  cam: boolean;
+  screen: boolean;
+}
+
+/** Why a connection failed, for the failure report. */
+export interface FailureDiag {
+  iceState: RTCIceConnectionState;
+  connState: RTCPeerConnectionState;
+  localCandidates: string;
+}
+
+/** Each event's `detail`. */
+export interface MeshEvents {
+  "peer-joined": { id: string; name: string };
+  "peer-left": { id: string };
+  stream: { id: string; stream: MediaStream };
+  state: { id: string; state: "connecting" | "connected" } | { id: string; state: "failed"; diag: FailureDiag };
+  chat: { id: string; text: string };
+  media: { id: string } & MediaState;
+  channels: { open: number };
+}
+
+export interface MeshCallOptions {
+  iceServers?: RTCIceServer[];
+  forceRelay: boolean;
+  sendSignal(msg: PeerSignal): void;
+}
+
+interface Peer {
+  name: string;
+  pc: RTCPeerConnection;
+  channel: RTCDataChannel | null;
+  pending: RTCIceCandidateInit[];
+  timer: number;
+  retries: number;
+  failed: boolean;
+  chatWindow: number;
+  chatCount: number;
+  /** The id of the offer we're waiting on an answer to. */
+  nid?: string;
+  /** Their stream, once a track has come. */
+  remote?: MediaStream;
+}
+
+/** What browsers say to each other over the data channel. */
+type ChannelMessage = { t: "chat"; text: string } | ({ t: "media" } & MediaState);
+
 const CONNECT_TIMEOUT_MS = 15000; // ICE can sit in "connecting" forever instead of failing
 const MAX_RETRIES = 3; // fresh offers per peer before leaving it at "Couldn't connect"
 const RETRY_DELAY_MS = 1000; // grows per attempt, plus jitter so both sides rarely retry at once
@@ -38,49 +89,52 @@ const MIN_SCREEN_BPS = 500_000;
 const CHAT_MAX = 2000;
 
 export class MeshCall extends EventTarget {
-  #peers = new Map(); // id -> { name, pc, channel, pending, timer, retries, failed, chatWindow, chatCount }
-  #queue = Promise.resolve();
-  #media = { mic: true, cam: true, screen: false };
-  #video = null; // what we send as video: the camera, a screen, or nothing
-  #selfId = null;
+  readonly config: RTCConfiguration;
+  readonly sendSignal: (msg: PeerSignal) => void;
+  stream!: MediaStream; // set by start(), before any signal is handled
+  #peers = new Map<string, Peer>(); // by id
+  #queue: Promise<void> = Promise.resolve();
+  #media: MediaState = { mic: true, cam: true, screen: false };
+  #video: MediaStreamTrack | null = null; // what we send as video: the camera, a screen, or nothing
+  #selfId: string | null = null;
 
-  constructor({ iceServers = [], forceRelay, sendSignal }) {
+  constructor({ iceServers = [], forceRelay, sendSignal }: MeshCallOptions) {
     super();
     this.config = { iceServers, iceTransportPolicy: forceRelay ? "relay" : "all" };
     this.sendSignal = sendSignal;
   }
 
-  start(stream) {
+  start(stream: MediaStream): void {
     this.stream = stream;
     this.#video = stream.getTracks().find((t) => t.kind === "video") ?? null;
   }
 
-  get peerCount() {
+  get peerCount(): number {
     return this.#peers.size;
   }
 
   /** Signaling messages are handled strictly in order, one at a time. */
-  handleSignal(msg) {
+  handleSignal(msg: ServerMessage): Promise<void> {
     return this.#enqueue(() => this.#handle(msg), msg.type);
   }
 
-  #enqueue(fn, label) {
+  #enqueue(fn: () => Promise<void>, label: string): Promise<void> {
     this.#queue = this.#queue.then(fn).catch((err) => console.error("signal", label, err));
     return this.#queue;
   }
 
-  sendChat(text) {
+  sendChat(text: string): number {
     return this.#broadcast({ t: "chat", text });
   }
 
-  setMediaState(media) {
+  setMediaState(media: Partial<MediaState>): void {
     this.#media = { ...this.#media, ...media };
     this.#broadcast({ t: "media", ...this.#media });
     this.#applyBitrate();
   }
 
   /** Send `track` (or nothing, for null) as our video on every connection, now and later. */
-  setVideoTrack(track) {
+  setVideoTrack(track: MediaStreamTrack | null): Promise<void> {
     return this.#enqueue(async () => {
       this.#video = track;
       for (const { pc } of this.#peers.values()) {
@@ -90,11 +144,11 @@ export class MeshCall extends EventTarget {
     }, "video");
   }
 
-  leave() {
+  leave(): void {
     for (const id of [...this.#peers.keys()]) this.#remove(id);
   }
 
-  async #handle(msg) {
+  async #handle(msg: ServerMessage): Promise<void> {
     switch (msg.type) {
       case "welcome": {
         this.#selfId = msg.id;
@@ -171,12 +225,12 @@ export class MeshCall extends EventTarget {
     }
   }
 
-  #polite(id) {
-    return this.#selfId < id;
+  #polite(id: string): boolean {
+    return this.#selfId !== null && this.#selfId < id;
   }
 
   /** Offer a new connection. `silent` replaces an existing one without join/leave events. */
-  async #offerTo(id, name, { silent = false } = {}) {
+  async #offerTo(id: string, name: string, { silent = false } = {}): Promise<void> {
     const peer = this.#add(id, name, { silent, retries: this.#peers.get(id)?.retries ?? 0 });
     // Without a mic we still want to hear them. Without a camera we still want
     // to see them, and keep a slot to send a screen on later.
@@ -190,18 +244,20 @@ export class MeshCall extends EventTarget {
   }
 
   /** New connection to a peer. `silent` replaces an existing one without join/leave events. */
-  #add(id, name, { silent = false, retries = 0 } = {}) {
+  #add(id: string, name: string, { silent = false, retries = 0 } = {}): Peer {
     if (silent) this.#close(id);
     else this.#remove(id);
     const pc = new RTCPeerConnection(this.config);
-    const peer = { name, pc, channel: null, pending: [], timer: 0, retries, failed: false, chatWindow: 0, chatCount: 0 };
+    const peer: Peer = { name, pc, channel: null, pending: [], timer: 0, retries, failed: false, chatWindow: 0, chatCount: 0 };
     this.#peers.set(id, peer);
     // When they offer, their offer reuses these; #offerTo and #openVideoSlot
     // fill in whatever we don't have.
     for (const track of this.stream.getTracks()) if (track.kind === "audio") pc.addTrack(track, this.stream);
     if (this.#video) pc.addTrack(this.#video, this.stream);
 
-    pc.onicecandidate = (e) => e.candidate && this.sendSignal({ type: "candidate", to: id, candidate: e.candidate });
+    pc.onicecandidate = (e) => {
+      if (e.candidate) this.sendSignal({ type: "candidate", to: id, candidate: e.candidate });
+    };
     pc.ontrack = (e) => {
       // A track that comes without a stream (their video slot, where the
       // browser can't set one) joins the stream their other track came in.
@@ -232,7 +288,7 @@ export class MeshCall extends EventTarget {
   }
 
   /** The one video transceiver we send on, once there is one. */
-  #videoSlot(pc) {
+  #videoSlot(pc: RTCPeerConnection): RTCRtpTransceiver | undefined {
     return pc
       .getTransceivers()
       .find((t) => t.receiver.track.kind === "video" && (t.direction === "sendrecv" || t.direction === "sendonly"));
@@ -243,7 +299,7 @@ export class MeshCall extends EventTarget {
    * transceiver. Make it able to send before we answer, so a screen can go
    * out on it later without renegotiating.
    */
-  async #openVideoSlot(pc) {
+  async #openVideoSlot(pc: RTCPeerConnection): Promise<void> {
     if (this.#videoSlot(pc)) return;
     const slot = pc.getTransceivers().find((t) => t.mid !== null && t.receiver.track.kind === "video");
     if (!slot) return;
@@ -253,11 +309,11 @@ export class MeshCall extends EventTarget {
   }
 
   /** Why a connection failed, without anything identifying: states and candidate kinds. */
-  async #fail(id, pc) {
+  async #fail(id: string, pc: RTCPeerConnection): Promise<void> {
     const peer = this.#peers.get(id);
     if (peer?.pc !== pc || peer.failed) return; // replaced, or already reported
     peer.failed = true;
-    const kinds = {};
+    const kinds: Record<string, number> = {};
     try {
       (await pc.getStats()).forEach((r) => {
         if (r.type === "local-candidate") kinds[r.candidateType] = (kinds[r.candidateType] ?? 0) + 1;
@@ -274,7 +330,7 @@ export class MeshCall extends EventTarget {
   }
 
   /** Start over with a fresh offer, a few times. A crossing retry from them is settled by roles. */
-  #retry(id, pc) {
+  #retry(id: string, pc: RTCPeerConnection): void {
     const peer = this.#peers.get(id);
     if (peer?.pc !== pc || peer.retries >= MAX_RETRIES) return;
     peer.retries++;
@@ -289,7 +345,7 @@ export class MeshCall extends EventTarget {
     }, delay);
   }
 
-  #close(id) {
+  #close(id: string): boolean {
     const peer = this.#peers.get(id);
     if (!peer) return false;
     clearTimeout(peer.timer);
@@ -298,14 +354,14 @@ export class MeshCall extends EventTarget {
     return true;
   }
 
-  #remove(id) {
+  #remove(id: string): void {
     if (!this.#close(id)) return;
     this.#emit("peer-left", { id });
     this.#emit("channels", { open: this.#openChannels().length });
     this.#applyBitrate();
   }
 
-  #setupChannel(id, channel) {
+  #setupChannel(id: string, channel: RTCDataChannel): void {
     const peer = this.#peers.get(id);
     if (!peer) return;
     peer.channel = channel;
@@ -315,7 +371,7 @@ export class MeshCall extends EventTarget {
     };
     channel.onclose = () => this.#emit("channels", { open: this.#openChannels().length });
     channel.onmessage = (e) => {
-      let msg;
+      let msg: { t?: unknown; text?: unknown; mic?: unknown; cam?: unknown; screen?: unknown };
       try {
         msg = JSON.parse(e.data);
       } catch {
@@ -331,7 +387,7 @@ export class MeshCall extends EventTarget {
   }
 
   /** A peer may send CHAT_PER_SECOND messages per second; a flood beyond that is dropped. */
-  #allowChat(id) {
+  #allowChat(id: string): boolean {
     const peer = this.#peers.get(id);
     if (!peer) return false;
     const now = Date.now();
@@ -342,25 +398,25 @@ export class MeshCall extends EventTarget {
     return ++peer.chatCount <= CHAT_PER_SECOND;
   }
 
-  async #flush(peer) {
+  async #flush(peer: Peer): Promise<void> {
     for (const c of peer.pending) await peer.pc.addIceCandidate(c).catch(console.warn);
     peer.pending = [];
   }
 
-  #openChannels() {
-    return [...this.#peers.values()].filter((p) => p.channel?.readyState === "open");
+  #openChannels(): RTCDataChannel[] {
+    return [...this.#peers.values()].flatMap(({ channel }) => (channel?.readyState === "open" ? [channel] : []));
   }
 
-  #broadcast(msg) {
+  #broadcast(msg: ChannelMessage): number {
     const open = this.#openChannels();
     const data = JSON.stringify(msg);
-    for (const p of open) p.channel.send(data);
+    for (const channel of open) channel.send(data);
     return open.length;
   }
 
   // Mesh sends a separate video stream to every peer, so split the upload
   // budget between them.
-  #applyBitrate() {
+  #applyBitrate(): void {
     const [budget, min] = this.#media.screen ? [SCREEN_UPLOAD_BUDGET_BPS, MIN_SCREEN_BPS] : [UPLOAD_BUDGET_BPS, MIN_VIDEO_BPS];
     const bps = Math.max(min, Math.floor(budget / Math.max(1, this.#peers.size)));
     for (const { pc } of this.#peers.values()) {
@@ -368,13 +424,13 @@ export class MeshCall extends EventTarget {
         if (sender.track?.kind !== "video") continue;
         const params = sender.getParameters();
         if (!params.encodings?.length) params.encodings = [{}];
-        params.encodings[0].maxBitrate = bps;
+        params.encodings[0]!.maxBitrate = bps;
         sender.setParameters(params).catch(() => {});
       }
     }
   }
 
-  #emit(type, detail) {
+  #emit<K extends keyof MeshEvents>(type: K, detail: MeshEvents[K]): void {
     this.dispatchEvent(new CustomEvent(type, { detail }));
   }
 }
