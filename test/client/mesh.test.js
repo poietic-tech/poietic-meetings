@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakePeerConnection, stream } from "./fakes.js";
-import { MeshCall } from "../../public/mesh.js";
+import { MeshCall } from "../../client/mesh.ts";
 
 beforeEach(() => {
   vi.useFakeTimers();

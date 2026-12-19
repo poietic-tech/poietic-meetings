@@ -23,5 +23,5 @@ npm run test
 - Keep documentation and tests synchronized with behavior changes.
 - Do not overwrite unrelated work in a dirty working tree.
 - Merging to `main` deploys to production (`poietic-meetings` at meetings.poietic.tech) once CI passes. Work on a branch and open a pull request.
-- The client in `public/` is plain JavaScript modules with no build step. Keep it that way.
-- Keep the README's protocol and behavior descriptions in step with `src/room.ts` and `public/`.
+- The client is TypeScript in `client/`. `npm run build:client` (plain `tsc`, no bundler) compiles each file to the same name in `public/`, which is gitignored. Edit `client/`, never `public/*.js`.
+- Keep the README's protocol and behavior descriptions in step with `src/room.ts` and `client/`.

@@ -7,7 +7,7 @@ import { fakeFetch, fakeLocalStorage, fakeLocation, mediaStream, loadHtml, settl
 // their own tests.
 const fake = vi.hoisted(() => ({ signaling: null, call: null }));
 
-vi.mock("/signaling.js", () => ({
+vi.mock("../../client/signaling.ts", () => ({
   openSignaling: (roomId, handlers) => {
     fake.signaling = {
       roomId,
@@ -26,7 +26,7 @@ vi.mock("/signaling.js", () => ({
   },
 }));
 
-vi.mock("/mesh.js", () => ({
+vi.mock("../../client/mesh.ts", () => ({
   MeshCall: class extends EventTarget {
     constructor(opts) {
       super();
@@ -97,7 +97,7 @@ const reports = () => fetch.to("/report").map((r) => r.body);
 
 /** Open the room page and, unless told not to, join as `name`. */
 async function openRoom({ name = "Ada", join = true } = {}) {
-  await import("../../public/app.js");
+  await import("../../client/app.ts");
   if (!join) return;
   $("name-input").value = name;
   $("join-form").requestSubmit();

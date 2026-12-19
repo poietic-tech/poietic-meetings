@@ -166,6 +166,29 @@ describe("static pages", () => {
       for (const link of links) expect((await call(link)).status, `${page} links to ${link}`).toBe(200);
     }
   });
+
+  it("serves every module the pages' scripts import", async () => {
+    const seen = new Set<string>();
+    const queue = ["/app.js", "/lobby.js"];
+    for (let path = queue.pop(); path; path = queue.pop()) {
+      if (seen.has(path)) continue;
+      seen.add(path);
+      const res = await call(path);
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get("content-type"), path).toContain("javascript");
+      for (const [, from] of (await res.text()).matchAll(/^import .* from "(.+)";$/gm)) {
+        queue.push(new URL(from!, `https://meetings.test${path}`).pathname);
+      }
+    }
+    expect([...seen].sort()).toEqual([
+      "/app.js",
+      "/lobby.js",
+      "/mesh.js",
+      "/signaling.js",
+      "/vendor/poietic-auth/browser.js",
+      "/vendor/poietic-auth/constants.js",
+    ]);
+  });
 });
 
 describe("room lookups", () => {
